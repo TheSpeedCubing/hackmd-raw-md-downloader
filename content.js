@@ -45,15 +45,14 @@
   let shownDoc = null;
   let busy = false;
 
-  let rawButton = null;
-  let base64Button = null;
+  let downloadButton = null;
   let status = null;
 
-  const HACKMD_UPLOAD_URL_RE =
-    /https:\/\/hackmd\.io\/_uploads\/[^\s)\]"'<]+/g;
+  const { findUploadUrls, inlineImages, titleToFilename, saveMarkdown, shortenUrl } =
+    globalThis.HackmdMd;
 
   function ensureDownloadButtons() {
-    if (rawButton && base64Button) return;
+    if (downloadButton) return;
 
     const wrapper = document.createElement("div");
     wrapper.style.position = "fixed";
@@ -77,24 +76,11 @@
     status.style.maxWidth = "460px";
     status.style.wordBreak = "break-word";
 
-    rawButton = createButton("Download Raw MD");
-    base64Button = createButton("Download MD with Base64 Images");
+    // HackMD-uploaded images are embedded as Base64 so the file works offline.
+    downloadButton = createButton("Download MD (with images)");
+    downloadButton.disabled = true;
 
-    rawButton.disabled = true;
-    base64Button.disabled = true;
-
-    rawButton.addEventListener("click", () => {
-      const current = getCurrent();
-
-      if (!current) {
-        status.textContent = "HackMD MD: no markdown captured yet";
-        return;
-      }
-
-      downloadMarkdown(current, current.doc.markdown, "Raw MD downloaded");
-    });
-
-    base64Button.addEventListener("click", async () => {
+    downloadButton.addEventListener("click", async () => {
       const current = getCurrent();
 
       if (!current) {
@@ -105,25 +91,24 @@
       busy = true;
       setButtonsDisabled(true);
 
-      const oldText = base64Button.textContent;
-      base64Button.textContent = "Processing images...";
+      const oldText = downloadButton.textContent;
+      downloadButton.textContent = "Processing images...";
 
       try {
         const finalMarkdown = await inlineHackmdImagesAsBase64(current.doc.markdown);
-        downloadMarkdown(current, finalMarkdown, "Base64 MD downloaded");
+        downloadMarkdown(current, finalMarkdown, "MD downloaded");
       } catch (err) {
-        console.error("[HackMD MD Downloader] base64 download failed:", err);
-        status.textContent = "Base64 download failed. See console.";
+        console.error("[HackMD MD Downloader] download failed:", err);
+        status.textContent = "Download failed. See console.";
       } finally {
         busy = false;
         setButtonsDisabled(false);
-        base64Button.textContent = oldText;
+        downloadButton.textContent = oldText;
       }
     });
 
     wrapper.appendChild(status);
-    wrapper.appendChild(rawButton);
-    wrapper.appendChild(base64Button);
+    wrapper.appendChild(downloadButton);
 
     const mount = () => {
       if (document.body) {
@@ -155,31 +140,13 @@
   }
 
   function setButtonsDisabled(disabled) {
-    if (rawButton) rawButton.disabled = disabled;
-    if (base64Button) base64Button.disabled = disabled;
+    if (downloadButton) downloadButton.disabled = disabled;
   }
 
   function downloadMarkdown(current, markdown, label) {
-    const filename = getMarkdownFilename(current.title);
+    const filename = titleToFilename(current.title || document.title);
 
-    const blob = new Blob([markdown], {
-      type: "text/markdown;charset=utf-8"
-    });
-
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = "none";
-
-    document.body.appendChild(anchor);
-    anchor.click();
-
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-      anchor.remove();
-    }, 0);
+    saveMarkdown(markdown, filename);
 
     const { source, revision } = current.doc;
 
@@ -191,83 +158,18 @@
     shownDoc = current.doc;
   }
 
-  function getMarkdownFilename(title) {
-    const rawTitle = title || document.title || "";
-
-    const titleWithoutHackMD = rawTitle
-      .replace(/\s*-\s*HackMD\s*$/i, "")
-      .trim();
-
-    const safeTitle = sanitizeFilename(titleWithoutHackMD || "hackmd");
-
-    return `${safeTitle}.md`;
-  }
-
-  function sanitizeFilename(filename) {
-    return filename
-      .replace(/[\\/:*?"<>|]/g, "_")
-      .replace(/[\u0000-\u001f\u007f]/g, "")
-      .replace(/\s+/g, " ")
-      .replace(/[. ]+$/g, "")
-      .trim()
-      .slice(0, 180) || "hackmd";
-  }
-
   async function inlineHackmdImagesAsBase64(markdown) {
-    const urls = [...new Set(markdown.match(HACKMD_UPLOAD_URL_RE) || [])];
-
-    if (urls.length === 0) {
-      status.textContent = "No HackMD uploaded images found. Downloading raw markdown.";
-      return markdown;
-    }
-
-    status.textContent = `Found ${urls.length} HackMD image(s). Converting...`;
-
-    let result = markdown;
-    let success = 0;
-    let failed = 0;
-
-    for (let i = 0; i < urls.length; i++) {
-      const url = urls[i];
-
-      status.textContent =
-        `Converting image ${i + 1}/${urls.length}: ${shortenUrl(url)}`;
-
-      try {
-        const dataUrl = await fetchImageAsDataUrl(url);
-
-        // 避免 regex escape 問題，用 split/join 替換所有相同 URL
-        result = result.split(url).join(dataUrl);
-        success++;
-      } catch (err) {
-        console.warn("[HackMD MD Downloader] image inline failed:", url, err);
-        failed++;
-      }
-    }
-
-    status.textContent =
-      `Images converted: ${success}` +
-      (failed ? `, failed: ${failed}. Failed URLs kept.` : "");
-
-    return result;
-  }
-
-  async function fetchImageAsDataUrl(url) {
-    const response = await chrome.runtime.sendMessage({
-      type: "fetch-image-as-data-url",
-      url
+    const result = await inlineImages(markdown, (i, total, url) => {
+      status.textContent = `Converting image ${i + 1}/${total}: ${shortenUrl(url)}`;
     });
 
-    if (!response || !response.ok) {
-      throw new Error(response?.error || "background fetch failed");
+    if (result.failed) {
+      console.warn(
+        `[HackMD MD Downloader] ${result.failed}/${result.total} image(s) kept as URLs`
+      );
     }
 
-    return response.dataUrl;
-  }
-
-  function shortenUrl(url) {
-    if (url.length <= 56) return url;
-    return url.slice(0, 42) + "..." + url.slice(-10);
+    return result.markdown;
   }
 
   function toDoc(payload) {
@@ -335,7 +237,7 @@
   }
 
   function countHackmdImages(markdown) {
-    return new Set(markdown.match(HACKMD_UPLOAD_URL_RE) || []).size;
+    return findUploadUrls(markdown).length;
   }
 
   window.addEventListener("message", (event) => {
@@ -374,5 +276,6 @@
     if ((current ? current.doc : null) !== shownDoc) refreshStatus();
   }, 1000);
 
-  ensureDownloadButtons();
+  // Workspace lists get per-note buttons from workspace.js instead.
+  if (!globalThis.HackmdMd.isWorkspacePage()) ensureDownloadButtons();
 })();
