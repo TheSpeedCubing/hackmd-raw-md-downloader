@@ -1,7 +1,49 @@
 (() => {
-  let latestMarkdown = "";
-  let latestRevision = null;
-  let latestSource = "";
+  const IS_TOP = window === window.top;
+
+  // Book mode (https://hackmd.io/@user/book/<chapter-url>) shows each chapter
+  // in a same-origin iframe. Inside such a frame we build no UI and only
+  // forward the captured markdown to the top frame.
+  if (!IS_TOP) {
+    const forward = (payload) => {
+      if (!payload || typeof payload.markdown !== "string") return;
+
+      try {
+        window.top.postMessage(
+          {
+            source: "hackmd-md-copier-frame",
+            type: "doc",
+            markdown: payload.markdown,
+            revision: payload.revision ?? null,
+            captureSource: payload.captureSource || payload.source || "",
+            title: document.title
+          },
+          location.origin
+        );
+      } catch (err) {
+        // top frame is not reachable; nothing to do
+      }
+    };
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== window) return;
+
+      const data = event.data;
+      if (data && data.source === "hackmd-md-copier" && data.type === "doc") {
+        forward(data);
+      }
+    });
+
+    return;
+  }
+
+  // Markdown captured in this (top) frame.
+  let ownDoc = null;
+  // Markdown captured in book-mode chapter iframes, keyed by frame window.
+  const frameDocs = new WeakMap();
+  // The doc the status line currently describes.
+  let shownDoc = null;
+  let busy = false;
 
   let rawButton = null;
   let base64Button = null;
@@ -42,32 +84,38 @@
     base64Button.disabled = true;
 
     rawButton.addEventListener("click", () => {
-      if (!latestMarkdown) {
+      const current = getCurrent();
+
+      if (!current) {
         status.textContent = "HackMD MD: no markdown captured yet";
         return;
       }
 
-      downloadMarkdown(latestMarkdown, "Raw MD downloaded");
+      downloadMarkdown(current, current.doc.markdown, "Raw MD downloaded");
     });
 
     base64Button.addEventListener("click", async () => {
-      if (!latestMarkdown) {
+      const current = getCurrent();
+
+      if (!current) {
         status.textContent = "HackMD MD: no markdown captured yet";
         return;
       }
 
+      busy = true;
       setButtonsDisabled(true);
 
       const oldText = base64Button.textContent;
       base64Button.textContent = "Processing images...";
 
       try {
-        const finalMarkdown = await inlineHackmdImagesAsBase64(latestMarkdown);
-        downloadMarkdown(finalMarkdown, "Base64 MD downloaded");
+        const finalMarkdown = await inlineHackmdImagesAsBase64(current.doc.markdown);
+        downloadMarkdown(current, finalMarkdown, "Base64 MD downloaded");
       } catch (err) {
         console.error("[HackMD MD Downloader] base64 download failed:", err);
         status.textContent = "Base64 download failed. See console.";
       } finally {
+        busy = false;
         setButtonsDisabled(false);
         base64Button.textContent = oldText;
       }
@@ -111,8 +159,8 @@
     if (base64Button) base64Button.disabled = disabled;
   }
 
-  function downloadMarkdown(markdown, label) {
-    const filename = getMarkdownFilename();
+  function downloadMarkdown(current, markdown, label) {
+    const filename = getMarkdownFilename(current.title);
 
     const blob = new Blob([markdown], {
       type: "text/markdown;charset=utf-8"
@@ -133,14 +181,18 @@
       anchor.remove();
     }, 0);
 
+    const { source, revision } = current.doc;
+
     status.textContent =
       `${label}: ${filename}, ${markdown.length} chars` +
-      (latestSource ? ` from ${latestSource}` : "") +
-      (latestRevision !== null ? `, revision ${latestRevision}` : "");
+      (source ? ` from ${source}` : "") +
+      (revision !== null ? `, revision ${revision}` : "");
+
+    shownDoc = current.doc;
   }
 
-  function getMarkdownFilename() {
-    const rawTitle = document.title || "";
+  function getMarkdownFilename(title) {
+    const rawTitle = title || document.title || "";
 
     const titleWithoutHackMD = rawTitle
       .replace(/\s*-\s*HackMD\s*$/i, "")
@@ -218,25 +270,68 @@
     return url.slice(0, 42) + "..." + url.slice(-10);
   }
 
-  function receiveMarkdown(payload) {
-    if (!payload || typeof payload.markdown !== "string") return;
+  function toDoc(payload) {
+    if (!payload || typeof payload.markdown !== "string") return null;
 
-    latestMarkdown = payload.markdown;
-    latestRevision = payload.revision ?? null;
-    latestSource = payload.captureSource || payload.source || "";
+    return {
+      markdown: payload.markdown,
+      revision: payload.revision ?? null,
+      source: payload.captureSource || payload.source || "",
+      title: payload.title || ""
+    };
+  }
 
+  // The visible chapter iframe wins (book mode); otherwise this frame's own doc.
+  function getCurrent() {
+    for (const iframe of document.querySelectorAll("iframe")) {
+      if (iframe.offsetParent === null) continue; // hidden chapter
+
+      const doc = frameDocs.get(iframe.contentWindow);
+      if (!doc) continue;
+
+      let title = doc.title;
+      try {
+        title = iframe.contentDocument.title || title;
+      } catch (err) {
+        // keep the title sent with the doc
+      }
+
+      return { doc, title };
+    }
+
+    return ownDoc ? { doc: ownDoc, title: document.title } : null;
+  }
+
+  function refreshStatus() {
     ensureDownloadButtons();
 
-    rawButton.disabled = false;
-    base64Button.disabled = false;
+    const current = getCurrent();
+    shownDoc = current ? current.doc : null;
 
-    const imageCount = countHackmdImages(latestMarkdown);
+    if (!current) {
+      setButtonsDisabled(true);
+      status.textContent = "HackMD MD: waiting";
+      return;
+    }
+
+    setButtonsDisabled(false);
+
+    const { markdown, source, revision } = current.doc;
+    const imageCount = countHackmdImages(markdown);
 
     status.textContent =
-      `HackMD MD captured: ${latestMarkdown.length} chars` +
+      `HackMD MD captured: ${markdown.length} chars` +
       (imageCount ? `, ${imageCount} image URL(s)` : "") +
-      (latestSource ? ` from ${latestSource}` : "") +
-      (latestRevision !== null ? `, revision ${latestRevision}` : "");
+      (source ? ` from ${source}` : "") +
+      (revision !== null ? `, revision ${revision}` : "");
+  }
+
+  function receiveMarkdown(payload) {
+    const doc = toDoc(payload);
+    if (!doc) return;
+
+    ownDoc = doc;
+    if (!busy) refreshStatus();
   }
 
   function countHackmdImages(markdown) {
@@ -244,19 +339,40 @@
   }
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
-
     const data = event.data;
-    if (!data || data.source !== "hackmd-md-copier") return;
+    if (!data || data.type !== "doc") return;
 
-    if (data.type === "doc") {
+    if (event.source === window && data.source === "hackmd-md-copier") {
       receiveMarkdown(data);
+      return;
+    }
+
+    if (
+      data.source === "hackmd-md-copier-frame" &&
+      event.origin === location.origin &&
+      event.source &&
+      event.source !== window
+    ) {
+      const doc = toDoc(data);
+      if (!doc) return;
+
+      frameDocs.set(event.source, doc);
+      if (!busy) refreshStatus();
     }
   });
 
   window.addEventListener("hackmd-md-copier:doc", (event) => {
     receiveMarkdown(event.detail);
   });
+
+  // Book mode switches chapters by showing another iframe without reloading,
+  // so keep the status line in sync with the visible chapter.
+  setInterval(() => {
+    if (busy || !status) return;
+
+    const current = getCurrent();
+    if ((current ? current.doc : null) !== shownDoc) refreshStatus();
+  }, 1000);
 
   ensureDownloadButtons();
 })();

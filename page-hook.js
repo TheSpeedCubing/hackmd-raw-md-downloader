@@ -7,10 +7,12 @@
     if (DEBUG) console.log("[HackMD MD Copier MAIN]", ...args);
   }
 
-  function emitMarkdown(markdown, source) {
+  // minLength filters out unrelated short strings from console.log;
+  // publishProps is authoritative, so it passes 1.
+  function emitMarkdown(markdown, source, minLength = 50) {
     if (typeof markdown !== "string") return;
     if (!markdown.trim()) return;
-    if (markdown.length < 50) return;
+    if (markdown.length < minLength) return;
 
     latestMarkdown = markdown;
 
@@ -78,7 +80,7 @@
   // the page sets `window.publishProps = JSON.parse(...)` with a `markdown` field.
   function emitFromPublishProps(props, source) {
     if (props && typeof props.markdown === "string") {
-      emitMarkdown(props.markdown, source);
+      emitMarkdown(props.markdown, source, 1);
     }
   }
 
