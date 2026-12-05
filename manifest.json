@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "HackMD Raw Markdown Downloader",
+  "version": "1.0.4",
+  "description": "Download raw Markdown from HackMD page runtime.",
+  "permissions": [],
+  "host_permissions": [
+    "https://hackmd.io/*",
+    "https://hackmd-prod-images.s3.ap-northeast-1.amazonaws.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://hackmd.io/*"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://hackmd.io/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

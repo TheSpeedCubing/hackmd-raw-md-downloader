@@ -1,0 +1,80 @@
+(() => {
+  const DEBUG = true;
+
+  let latestMarkdown = "";
+
+  function log(...args) {
+    if (DEBUG) console.log("[HackMD MD Copier MAIN]", ...args);
+  }
+
+  function emitMarkdown(markdown, source) {
+    if (typeof markdown !== "string") return;
+    if (!markdown.trim()) return;
+    if (markdown.length < 50) return;
+
+    latestMarkdown = markdown;
+
+    log("captured markdown from", source, markdown.length, "chars");
+
+    window.dispatchEvent(
+      new CustomEvent("hackmd-md-copier:doc", {
+        detail: {
+          markdown,
+          source
+        }
+      })
+    );
+
+    window.postMessage(
+      {
+        source: "hackmd-md-copier",
+        type: "doc",
+        markdown,
+        captureSource: source
+      },
+      "*"
+    );
+  }
+
+  window.__hackmdMdCopierGet = () => latestMarkdown;
+
+  function patchConsoleLog() {
+    const originalLog = console.log;
+
+    if (originalLog.__hackmdMdCopierWrapped) {
+      log("console.log already patched");
+      return;
+    }
+
+    function patchedConsoleLog(...args) {
+      try {
+        for (const arg of args) {
+          if (
+            arg &&
+            typeof arg === "object" &&
+            typeof arg.markdownText === "string" &&
+            arg.markdownText.length > 50
+          ) {
+            emitMarkdown(arg.markdownText, "console.log options");
+          }
+        }
+      } catch (err) {
+        // 不影響原本 console.log 行為
+      }
+
+      return originalLog.apply(this, args);
+    }
+
+    Object.defineProperty(patchedConsoleLog, "__hackmdMdCopierWrapped", {
+      value: true
+    });
+
+    console.log = patchedConsoleLog;
+
+    log("console.log patched");
+  }
+
+  patchConsoleLog();
+
+  log("installed");
+})();
