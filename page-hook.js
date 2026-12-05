@@ -74,7 +74,51 @@
     log("console.log patched");
   }
 
+  // View / published mode (e.g. https://hackmd.io/@user/noteId):
+  // the page sets `window.publishProps = JSON.parse(...)` with a `markdown` field.
+  function emitFromPublishProps(props, source) {
+    if (props && typeof props.markdown === "string") {
+      emitMarkdown(props.markdown, source);
+    }
+  }
+
+  function hookPublishProps() {
+    const existing = Object.getOwnPropertyDescriptor(window, "publishProps");
+
+    if (existing && !existing.configurable) {
+      log("publishProps not configurable, relying on DOMContentLoaded check");
+      return;
+    }
+
+    let value = existing ? existing.value : undefined;
+
+    Object.defineProperty(window, "publishProps", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return value;
+      },
+      set(next) {
+        value = next;
+        try {
+          emitFromPublishProps(next, "publishProps");
+        } catch (err) {
+          // 不影響頁面原本行為
+        }
+      }
+    });
+
+    if (value) emitFromPublishProps(value, "publishProps");
+  }
+
   patchConsoleLog();
+  hookPublishProps();
+
+  // Fallback in case the setter was bypassed or the content script
+  // was not listening yet when publishProps was assigned.
+  document.addEventListener("DOMContentLoaded", () => {
+    emitFromPublishProps(window.publishProps, "publishProps (DOMContentLoaded)");
+  });
 
   log("installed");
 })();
