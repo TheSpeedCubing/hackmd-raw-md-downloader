@@ -1,281 +1,220 @@
+// Note pages: puts a "Download MD (with images)" button in HackMD's own
+// top-right header. Runs in every frame: in book mode each chapter is an
+// iframe with its own header, so each chapter gets its own button.
 (() => {
-  const IS_TOP = window === window.top;
+  const { downloadWithImages, isWorkspacePage, toast } = globalThis.HackmdMd;
 
-  // Book mode (https://hackmd.io/@user/book/<chapter-url>) shows each chapter
-  // in a same-origin iframe. Inside such a frame we build no UI and only
-  // forward the captured markdown to the top frame.
-  if (!IS_TOP) {
-    const forward = (payload) => {
-      if (!payload || typeof payload.markdown !== "string") return;
+  // Workspace lists get per-note buttons from workspace.js instead.
+  if (isWorkspacePage()) return;
 
-      try {
-        window.top.postMessage(
-          {
-            source: "hackmd-md-copier-frame",
-            type: "doc",
-            markdown: payload.markdown,
-            revision: payload.revision ?? null,
-            captureSource: payload.captureSource || payload.source || "",
-            title: document.title
-          },
-          location.origin
-        );
-      } catch (err) {
-        // top frame is not reachable; nothing to do
-      }
-    };
+  const LABEL = "Download MD (with images)";
+  const MARK_ATTR = "data-hackmd-md-dl";
+  // If no header slot shows up by then, fall back to a floating button.
+  const FALLBACK_DELAY_MS = 3000;
 
-    window.addEventListener("message", (event) => {
-      if (event.source !== window) return;
-
-      const data = event.data;
-      if (data && data.source === "hackmd-md-copier" && data.type === "doc") {
-        forward(data);
-      }
-    });
-
-    return;
-  }
-
-  // Markdown captured in this (top) frame.
-  let ownDoc = null;
-  // Markdown captured in book-mode chapter iframes, keyed by frame window.
-  const frameDocs = new WeakMap();
-  // The doc the status line currently describes.
-  let shownDoc = null;
+  let latestMarkdown = "";
   let busy = false;
+  let floatingButton = null;
+  let fallbackTimer = null;
 
-  let downloadButton = null;
-  let status = null;
+  async function onDownloadClick(event) {
+    event.preventDefault();
+    event.stopPropagation();
 
-  const { findUploadUrls, inlineImages, titleToFilename, saveMarkdown, shortenUrl } =
-    globalThis.HackmdMd;
+    if (busy) return;
 
-  function ensureDownloadButtons() {
-    if (downloadButton) return;
+    if (!latestMarkdown) {
+      toast("HackMD MD: no markdown captured yet. Try reloading the page.");
+      return;
+    }
 
-    const wrapper = document.createElement("div");
-    wrapper.style.position = "fixed";
-    wrapper.style.right = "16px";
-    wrapper.style.bottom = "16px";
-    wrapper.style.zIndex = "2147483647";
-    wrapper.style.display = "flex";
-    wrapper.style.flexDirection = "column";
-    wrapper.style.gap = "6px";
-    wrapper.style.alignItems = "flex-end";
-    wrapper.style.fontFamily =
-      "system-ui, -apple-system, BlinkMacSystemFont, sans-serif";
+    busy = true;
+    setDisabled(true);
 
-    status = document.createElement("div");
-    status.textContent = "HackMD MD: waiting";
-    status.style.padding = "6px 10px";
-    status.style.borderRadius = "8px";
-    status.style.background = "rgba(0, 0, 0, 0.75)";
-    status.style.color = "white";
-    status.style.fontSize = "12px";
-    status.style.maxWidth = "460px";
-    status.style.wordBreak = "break-word";
-
-    // HackMD-uploaded images are embedded as Base64 so the file works offline.
-    downloadButton = createButton("Download MD (with images)");
-    downloadButton.disabled = true;
-
-    downloadButton.addEventListener("click", async () => {
-      const current = getCurrent();
-
-      if (!current) {
-        status.textContent = "HackMD MD: no markdown captured yet";
-        return;
-      }
-
-      busy = true;
-      setButtonsDisabled(true);
-
-      const oldText = downloadButton.textContent;
-      downloadButton.textContent = "Processing images...";
-
-      try {
-        const finalMarkdown = await inlineHackmdImagesAsBase64(current.doc.markdown);
-        downloadMarkdown(current, finalMarkdown, "MD downloaded");
-      } catch (err) {
-        console.error("[HackMD MD Downloader] download failed:", err);
-        status.textContent = "Download failed. See console.";
-      } finally {
-        busy = false;
-        setButtonsDisabled(false);
-        downloadButton.textContent = oldText;
-      }
-    });
-
-    wrapper.appendChild(status);
-    wrapper.appendChild(downloadButton);
-
-    const mount = () => {
-      if (document.body) {
-        document.body.appendChild(wrapper);
-      } else {
-        requestAnimationFrame(mount);
-      }
-    };
-
-    mount();
+    try {
+      await downloadWithImages(latestMarkdown, document.title);
+    } catch (err) {
+      console.error("[HackMD MD Downloader] download failed:", err);
+      toast(`Download failed: ${err.message}`);
+    } finally {
+      busy = false;
+      setDisabled(false);
+    }
   }
 
-  function createButton(text) {
-    const button = document.createElement("button");
+  function setDisabled(disabled) {
+    for (const button of document.querySelectorAll(`[${MARK_ATTR}]`)) {
+      button.disabled = disabled;
+      button.style.opacity = disabled ? "0.5" : "";
+    }
+  }
 
-    button.textContent = text;
-    button.style.padding = "8px 12px";
-    button.style.borderRadius = "8px";
-    button.style.border = "1px solid #999";
-    button.style.background = "#fff";
-    button.style.color = "#111";
-    button.style.cursor = "pointer";
-    button.style.fontSize = "13px";
-    button.style.boxShadow = "0 2px 8px rgba(0,0,0,0.2)";
-    button.style.minWidth = "260px";
-    button.style.textAlign = "center";
-
+  function decorate(button) {
+    button.type = "button";
+    button.title = LABEL;
+    button.setAttribute("aria-label", LABEL);
+    button.setAttribute(MARK_ATTR, "header");
+    button.addEventListener("click", onDownloadClick);
     return button;
   }
 
-  function setButtonsDisabled(disabled) {
-    if (downloadButton) downloadButton.disabled = disabled;
+  function icon(extraClass = "") {
+    const i = document.createElement("i");
+    i.className = `ph ph-download-simple ${extraClass}`.trim();
+    i.setAttribute("aria-hidden", "true");
+    return i;
   }
 
-  function downloadMarkdown(current, markdown, label) {
-    const filename = titleToFilename(current.title || document.title);
-
-    saveMarkdown(markdown, filename);
-
-    const { source, revision } = current.doc;
-
-    status.textContent =
-      `${label}: ${filename}, ${markdown.length} chars` +
-      (source ? ` from ${source}` : "") +
-      (revision !== null ? `, revision ${revision}` : "");
-
-    shownDoc = current.doc;
+  // Classes that make HackMD's own scripts treat an element as one of theirs.
+  function withoutHackmdHooks(className) {
+    return className
+      .split(/\s+/)
+      .filter((c) => c && !/^(ui-|community-button$)/.test(c))
+      .join(" ");
   }
 
-  async function inlineHackmdImagesAsBase64(markdown) {
-    const result = await inlineImages(markdown, (i, total, url) => {
-      status.textContent = `Converting image ${i + 1}/${total}: ${shortenUrl(url)}`;
+  // Headers can exist in more than one copy (e.g. a full header and a compact
+  // one that takes over on scroll), so every copy gets a button.
+
+  // Edit / Both / View tabs of the editor: icons left of "Share".
+  function mountInEditorNavbars() {
+    let mounted = 0;
+
+    for (const shareItem of document.querySelectorAll("ul.navbar-right > li.ui-share-button")) {
+      const list = shareItem.parentElement;
+      mounted++;
+      if (list.querySelector(`[${MARK_ATTR}]`)) continue;
+
+      const template = list.querySelector("button.ui-extra-revision");
+
+      const button = decorate(document.createElement("button"));
+      button.className = template
+        ? withoutHackmdHooks(template.className)
+        : "m-[6px] px-[10px] py-[10px] rounded border-0 bg-transparent flex items-center";
+      button.appendChild(icon());
+
+      const item = document.createElement("li");
+      item.appendChild(button);
+      list.insertBefore(item, shareItem);
+    }
+
+    return mounted;
+  }
+
+  // Published view (/@user/note) and book chapters: like / bookmark /
+  // notification / theme icons.
+  function mountInViewHeaders() {
+    let mounted = 0;
+
+    for (const themeIcon of document.querySelectorAll(".ph-paint-brush")) {
+      const themeButton = themeIcon.closest("button");
+      if (!themeButton) continue;
+
+      const group = themeButton.parentElement;
+      mounted++;
+      if (group.querySelector(`[${MARK_ATTR}]`)) continue;
+
+      const button = decorate(document.createElement("button"));
+      button.setAttribute(MARK_ATTR, "view");
+      button.className = withoutHackmdHooks(themeButton.className);
+      button.appendChild(icon("text-normal leading-[14px]"));
+
+      group.appendChild(button);
+    }
+
+    return mounted;
+  }
+
+  function mountFloating() {
+    if (floatingButton || !document.body) return;
+
+    floatingButton = decorate(document.createElement("button"));
+    floatingButton.setAttribute(MARK_ATTR, "floating");
+    floatingButton.textContent = LABEL;
+    Object.assign(floatingButton.style, {
+      position: "fixed",
+      right: "16px",
+      bottom: "16px",
+      zIndex: "2147483647",
+      padding: "8px 12px",
+      borderRadius: "8px",
+      border: "1px solid #999",
+      background: "#fff",
+      color: "#111",
+      cursor: "pointer",
+      fontSize: "13px",
+      fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+      boxShadow: "0 2px 8px rgba(0,0,0,0.2)"
     });
 
-    if (result.failed) {
-      console.warn(
-        `[HackMD MD Downloader] ${result.failed}/${result.total} image(s) kept as URLs`
-      );
+    document.body.appendChild(floatingButton);
+  }
+
+  // The editor page also shows a like / theme bar above the rendered note;
+  // when the editor navbar is there, one button in it is enough.
+  function hasHeaderSlot() {
+    if (mountInEditorNavbars() > 0) {
+      for (const extra of document.querySelectorAll(`[${MARK_ATTR}="view"]`)) extra.remove();
+      return true;
     }
 
-    return result.markdown;
+    return mountInViewHeaders() > 0;
   }
 
-  function toDoc(payload) {
-    if (!payload || typeof payload.markdown !== "string") return null;
+  // Called on every DOM change while we have markdown: HackMD re-renders its
+  // header, which can drop our button, so put it back when that happens.
+  function ensureButton() {
+    if (!latestMarkdown) return;
 
-    return {
-      markdown: payload.markdown,
-      revision: payload.revision ?? null,
-      source: payload.captureSource || payload.source || "",
-      title: payload.title || ""
-    };
-  }
-
-  // The visible chapter iframe wins (book mode); otherwise this frame's own doc.
-  function getCurrent() {
-    for (const iframe of document.querySelectorAll("iframe")) {
-      if (iframe.offsetParent === null) continue; // hidden chapter
-
-      const doc = frameDocs.get(iframe.contentWindow);
-      if (!doc) continue;
-
-      let title = doc.title;
-      try {
-        title = iframe.contentDocument.title || title;
-      } catch (err) {
-        // keep the title sent with the doc
+    if (hasHeaderSlot()) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+      if (floatingButton) {
+        floatingButton.remove();
+        floatingButton = null;
       }
-
-      return { doc, title };
-    }
-
-    return ownDoc ? { doc: ownDoc, title: document.title } : null;
-  }
-
-  function refreshStatus() {
-    ensureDownloadButtons();
-
-    const current = getCurrent();
-    shownDoc = current ? current.doc : null;
-
-    if (!current) {
-      setButtonsDisabled(true);
-      status.textContent = "HackMD MD: waiting";
       return;
     }
 
-    setButtonsDisabled(false);
-
-    const { markdown, source, revision } = current.doc;
-    const imageCount = countHackmdImages(markdown);
-
-    status.textContent =
-      `HackMD MD captured: ${markdown.length} chars` +
-      (imageCount ? `, ${imageCount} image URL(s)` : "") +
-      (source ? ` from ${source}` : "") +
-      (revision !== null ? `, revision ${revision}` : "");
+    if (!fallbackTimer && !floatingButton) {
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        if (!hasHeaderSlot()) mountFloating();
+      }, FALLBACK_DELAY_MS);
+    }
   }
 
   function receiveMarkdown(payload) {
-    const doc = toDoc(payload);
-    if (!doc) return;
+    if (!payload || typeof payload.markdown !== "string") return;
 
-    ownDoc = doc;
-    if (!busy) refreshStatus();
-  }
-
-  function countHackmdImages(markdown) {
-    return findUploadUrls(markdown).length;
+    latestMarkdown = payload.markdown;
+    ensureButton();
   }
 
   window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+
     const data = event.data;
-    if (!data || data.type !== "doc") return;
-
-    if (event.source === window && data.source === "hackmd-md-copier") {
+    if (data && data.source === "hackmd-md-copier" && data.type === "doc") {
       receiveMarkdown(data);
-      return;
-    }
-
-    if (
-      data.source === "hackmd-md-copier-frame" &&
-      event.origin === location.origin &&
-      event.source &&
-      event.source !== window
-    ) {
-      const doc = toDoc(data);
-      if (!doc) return;
-
-      frameDocs.set(event.source, doc);
-      if (!busy) refreshStatus();
     }
   });
 
-  window.addEventListener("hackmd-md-copier:doc", (event) => {
-    receiveMarkdown(event.detail);
+  let scheduled = false;
+  const observer = new MutationObserver(() => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      ensureButton();
+    });
   });
 
-  // Book mode switches chapters by showing another iframe without reloading,
-  // so keep the status line in sync with the visible chapter.
-  setInterval(() => {
-    if (busy || !status) return;
+  const start = () => {
+    observer.observe(document.body, { childList: true, subtree: true });
+    ensureButton();
+  };
 
-    const current = getCurrent();
-    if ((current ? current.doc : null) !== shownDoc) refreshStatus();
-  }, 1000);
-
-  // Workspace lists get per-note buttons from workspace.js instead.
-  if (!globalThis.HackmdMd.isWorkspacePage()) ensureDownloadButtons();
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start);
 })();

@@ -3,8 +3,7 @@
 (() => {
   if (window !== window.top) return;
 
-  const { isWorkspacePage, inlineImages, titleToFilename, saveMarkdown } =
-    globalThis.HackmdMd;
+  const { isWorkspacePage, downloadWithImages, toast } = globalThis.HackmdMd;
 
   // https://hackmd.io/<noteId> or https://hackmd.io/@user/<slug>
   const NOTE_URL_RE =
@@ -97,18 +96,7 @@
         const response = await fetch(`${noteUrl}/download`, { credentials: "include" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        const markdown = await response.text();
-        const result = await inlineImages(markdown, (i, total) => {
-          toast(`"${title}": image ${i + 1}/${total}...`);
-        });
-
-        const filename = titleToFilename(title);
-        saveMarkdown(result.markdown, filename);
-
-        toast(
-          `Downloaded ${filename}` +
-            (result.total ? `, images ${result.success}/${result.total}` : "")
-        );
+        await downloadWithImages(await response.text(), title);
       } catch (err) {
         console.error("[HackMD MD Downloader] note download failed:", noteUrl, err);
         toast(`Download failed: ${err.message}`);
@@ -136,39 +124,6 @@
 
       slot.parent.insertBefore(createButton(anchor, slot.template), slot.before);
     }
-  }
-
-  let toastEl = null;
-  let toastTimer = null;
-
-  function toast(text) {
-    if (!toastEl) {
-      toastEl = document.createElement("div");
-      Object.assign(toastEl.style, {
-        position: "fixed",
-        right: "16px",
-        bottom: "16px",
-        zIndex: "2147483647",
-        padding: "6px 10px",
-        borderRadius: "8px",
-        background: "rgba(0, 0, 0, 0.8)",
-        color: "white",
-        fontSize: "12px",
-        fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
-        maxWidth: "460px",
-        wordBreak: "break-word",
-        pointerEvents: "none"
-      });
-      document.body.appendChild(toastEl);
-    }
-
-    toastEl.textContent = text;
-    toastEl.style.display = "block";
-
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastEl.style.display = "none";
-    }, 4000);
   }
 
   let scheduled = false;

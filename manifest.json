@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HackMD Raw Markdown Downloader",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Download raw Markdown from HackMD page runtime.",
   "permissions": [],
   "host_permissions": [

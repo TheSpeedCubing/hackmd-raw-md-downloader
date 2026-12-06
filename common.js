@@ -95,12 +95,68 @@ globalThis.HackmdMd = globalThis.HackmdMd || (() => {
     return url.slice(0, 42) + "..." + url.slice(-10);
   }
 
+  let toastEl = null;
+  let toastTimer = null;
+
+  // Small message in the bottom-right corner that hides itself.
+  function toast(text) {
+    if (!document.body) return;
+
+    if (!toastEl || !toastEl.isConnected) {
+      toastEl = document.createElement("div");
+      Object.assign(toastEl.style, {
+        position: "fixed",
+        right: "16px",
+        bottom: "16px",
+        zIndex: "2147483647",
+        padding: "6px 10px",
+        borderRadius: "8px",
+        background: "rgba(0, 0, 0, 0.8)",
+        color: "white",
+        fontSize: "12px",
+        fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+        maxWidth: "460px",
+        wordBreak: "break-word",
+        pointerEvents: "none"
+      });
+      document.body.appendChild(toastEl);
+    }
+
+    toastEl.textContent = text;
+    toastEl.style.display = "block";
+
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.style.display = "none";
+    }, 4000);
+  }
+
+  // Embeds images, saves the file and reports progress with toast().
+  async function downloadWithImages(markdown, title) {
+    const label = title || "note";
+
+    const result = await inlineImages(markdown, (i, total) => {
+      toast(`"${label}": image ${i + 1}/${total}...`);
+    });
+
+    const filename = titleToFilename(title);
+    saveMarkdown(result.markdown, filename);
+
+    toast(
+      `Downloaded ${filename}` +
+        (result.total ? `, images ${result.success}/${result.total}` : "") +
+        (result.failed ? ` (${result.failed} kept as URLs)` : "")
+    );
+  }
+
   return {
     findUploadUrls,
     isWorkspacePage,
     inlineImages,
     titleToFilename,
     saveMarkdown,
-    shortenUrl
+    shortenUrl,
+    toast,
+    downloadWithImages
   };
 })();
